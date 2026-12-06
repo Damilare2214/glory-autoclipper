@@ -1,0 +1,13 @@
+{
+  "name": "don-toliver-nitrous",
+  "context": "Don Toliver's short film Nitrous, official YouTube release. Clips are moments from the film.",
+  "language": "English",
+  "hashtags": ["#dontoliver", "#nitrous"],
+  "hashtags_max": 3,
+  "tone": "hype but safe, short, fan-account energy",
+  "rules": [
+    "English only",
+    "No false claims or unverifiable info",
+    "Nothing that makes the artist or the song look bad"
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "downloads_dir": "downloads",
+  "download": {
+    "max_height": 1080,
+    "cookies_from_browser": null
+  },
+  "work_dir": "work",
+  "clips_dir": "clips",
+  "transcribe": {
+    "backend": "groq",
+    "groq_model": "whisper-large-v3-turbo",
+    "chunk_sec": 600,
+    "overlap_sec": 6,
+    "model_size": "small"
+  },
+  "clip": {
+    "min_sec": 10,
+    "max_sec": 30,
+    "max_candidates": 120,
+    "min_start_gap_sec": 5,
+    "batch_size": 15,
+    "request_token_budget": 3000,
+    "tpm_limit": 8000,
+    "out_tokens_per_candidate": 55,
+    "reasoning_tokens": 300,
+    "pause_sec": 4,
+    "max_wait_sec": 90,
+    "max_retries": 6,
+    "split_gap_sec": 1.0,
+    "max_overlap_sec": 3,
+    "top_n": 5,
+    "min_score": 60,
+    "vertical": false,
+    "crop_mode": "subject"
+  },
+  "providers": [
+    {"name": "groq", "base_url": "https://api.groq.com/openai/v1", "api_key_env": "GROQ_API_KEY", "model": "openai/gpt-oss-120b", "max_tokens": 4000, "extra_body": {"reasoning_effort": "low"}},
+    {"name": "groq-20b", "base_url": "https://api.groq.com/openai/v1", "api_key_env": "GROQ_API_KEY", "model": "openai/gpt-oss-20b", "max_tokens": 4000, "extra_body": {"reasoning_effort": "low"}},
+    {"name": "gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/", "api_key_env": "GEMINI_API_KEY", "model": "gemini-3.6-flash", "max_tokens": 4000},
+    {"name": "openrouter", "base_url": "https://openrouter.ai/api/v1", "api_key_env": "OPENROUTER_API_KEY", "model": "meta-llama/llama-3.3-70b-instruct:free", "max_tokens": 4000}
+  ]
+}

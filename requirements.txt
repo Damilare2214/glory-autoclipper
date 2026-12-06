@@ -1,0 +1,7 @@
+yt-dlp
+faster-whisper
+openai
+opencv-python-headless<5
+numpy
+python-telegram-bot>=21
+python-dotenv

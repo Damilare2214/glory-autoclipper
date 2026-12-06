@@ -1,0 +1,15 @@
+.env
+downloads/
+clips/
+clips-*/
+work/
+__pycache__/
+*.pyc
+cookies*
+*cookies*.txt
+debug/
+*.mp4
+*.mp3
+*.m4a
+*.webm
+*.wav
