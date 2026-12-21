@@ -1,4 +1,4 @@
-﻿If you are Claude Code reading this on a new machine, follow the setup steps in order, run the setup wizard, and tell the user clearly what is missing or what they need to do.
+If you are Claude Code reading this on a new machine, follow the setup steps in order, run the setup wizard, and tell the user clearly what is missing or what they need to do.
 
 # GLORY AUTOCLIPPER
 
@@ -61,7 +61,9 @@ python clipper.py "URL" --recrop          # redo the crop from saved pieces, no 
 python clipper.py "C:\videos\my_file.mp4" # a local file works too
 ```
 
-Clips go to `clips/`; caption suggestions to `clips/captions.txt`.
+Clips go to `clips/`; one suggested caption per clip (the best one) goes to `clips/captions.txt`.
+
+**Need more clips from a video you already did?** Run it again (or send the same link to the bot again). Moments already turned into clips are skipped, so you get NEW clips each time. Use `--include-used` to allow the same moments again. Later clips score lower than the first batch, so expect weaker moments as a video gets used up.
 
 ## Settings in `config.json` that matter
 

@@ -16,6 +16,9 @@ load_dotenv(os.path.join(HERE, ".env"))
 
 MAX_UPLOAD = 50 * 1024 * 1024  # Telegram bot API upload limit
 YT = re.compile(r"https?://(?:(?:www\.|m\.|music\.)?youtube\.com/(?:watch\?\S*?v=|shorts/|live/|embed/)|youtu\.be/)[\w-]{11}\S*")
+# Twitch VODs and clips, with or without https:// (people paste from the address bar); a bare channel link is a live stream, not matched
+TWITCH = re.compile(r"(?<![\w.])(?:https?://)?(?:(?:www\.|m\.|go\.)?twitch\.tv/(?:videos/\d+|\w+/(?:clip|video|v)/[\w-]+|\w+/videos/\d+)"
+                    r"|clips\.twitch\.tv/[\w-]+)\S*", re.I)
 PROGRESS = (  # (stdout prefix, message to send)
     ("pass 1 (audio)", "Downloading audio..."),
     ("transcribing", "Transcribing..."),
@@ -23,8 +26,9 @@ PROGRESS = (  # (stdout prefix, message to send)
     ("pass 2", "Cutting clips..."),
     ("captions:", "Writing captions..."),
 )
-HELP = ("Send me a YouTube link and I'll cut it into clips.\n"
-        "/campaign NAME - set the caption campaign (no name: list them)\n"
+HELP = ("Send me a YouTube or Twitch link and I'll cut it into clips, each sent with one suggested caption as soon as it is ready.\n"
+        "Send the same link again for NEW clips (moments already used are skipped).\n"
+        "/campaign NAME - force a caption campaign (no name: list them). Default: auto, picked from each video's title\n"
         "/clips N - number of clips\n/status - is a job running\n/cancel - stop the running job\n\n"
         "Only clip videos you own or have permission to clip.")
 
@@ -32,8 +36,10 @@ state = {"campaign": None, "clips": None, "job": None}  # job: {"proc", "cancell
 
 
 def find_url(text):
-    m = YT.search(text or "")
-    return m.group(0) if m else None
+    m = YT.search(text or "") or TWITCH.search(text or "")
+    if not m:
+        return None
+    return m.group(0) if m.group(0).lower().startswith("http") else "https://" + m.group(0)
 
 
 def allowed_ids(raw):
@@ -86,7 +92,7 @@ async def start(update, context):
 async def campaign_cmd(update, context):
     names = campaigns()
     if not context.args:
-        cur = state["campaign"] or "none"
+        cur = state["campaign"] or "auto (picked from each video's title)"
         await update.message.reply_text(f"Active: {cur}\nAvailable: {', '.join(names) or 'none'}")
     elif context.args[0] in names:
         state["campaign"] = context.args[0]
@@ -123,38 +129,52 @@ async def cancel_cmd(update, context):
         await update.message.reply_text("Nothing is running.")
         return
     job["cancelled"] = True
-    kill_tree(job["proc"])
+    if job["proc"]:
+        kill_tree(job["proc"])
     await update.message.reply_text("Cancelling...")
 
 
-async def send_results(msg, started):
+def read_caps(started):
+    """{clip filename: caption text} from this run's captions.txt ({} if there is none yet)."""
+    with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
+        cap_path = os.path.join(HERE, json.load(f)["clips_dir"], "captions.txt")
+    if os.path.exists(cap_path) and os.path.getmtime(cap_path) >= started:
+        with open(cap_path, encoding="utf-8") as f:
+            return parse_captions(f.read())
+    return {}
+
+
+async def send_clip(msg, path, caps):
+    """Send one clip with its suggested captions. True if it went out; a failure never stops the others."""
+    text = (caps.get(os.path.basename(path)) or "")[:1000]
+    try:
+        if os.path.getsize(path) > MAX_UPLOAD:
+            await msg.reply_text(f"A clip is over Telegram's 50 MB limit. File: {path}\n{text}"[:4000])
+            return False
+        with open(path, "rb") as v:
+            await msg.reply_video(v, caption=text or None, supports_streaming=True)
+        return True
+    except Exception as e:
+        await msg.reply_text(f"A clip could not be sent ({type(e).__name__}). File: {path}"[:4000])
+        return False
+
+
+async def send_results(msg, started, stats):
+    """After the job: send whatever was not already sent live (stats: {"tried": set of paths, "sent": count})."""
     with open(os.path.join(HERE, "config.json"), encoding="utf-8") as f:
         clips_dir = os.path.join(HERE, json.load(f)["clips_dir"])
     metas = [p for p in glob.glob(os.path.join(clips_dir, "*.json")) if os.path.getmtime(p) >= started]
     if not metas:
-        await msg.reply_text("Finished, but no clips were produced.")
+        await msg.reply_text("Finished, but no clips were produced." if not stats["tried"] else f"Done: {stats['sent']} clips sent.")
         return
     with open(max(metas, key=os.path.getmtime), encoding="utf-8") as f:
-        files = [m["file"] for m in json.load(f)]
-    caps = {}
-    cap_path = os.path.join(clips_dir, "captions.txt")
-    if os.path.exists(cap_path) and os.path.getmtime(cap_path) >= started:
-        with open(cap_path, encoding="utf-8") as f:
-            caps = parse_captions(f.read())
-    sent = 0
-    for n, path in enumerate(files, 1):
-        path = path if os.path.isabs(path) else os.path.join(HERE, path)
-        text = (caps.get(os.path.basename(path)) or "")[:1000]
-        try:
-            if os.path.getsize(path) > MAX_UPLOAD:
-                await msg.reply_text(f"Clip {n} is over Telegram's 50 MB limit. File: {path}\n{text}"[:4000])
-                continue
-            with open(path, "rb") as v:
-                await msg.reply_video(v, caption=text or None, supports_streaming=True)
-            sent += 1
-        except Exception as e:  # one bad upload must not lose the rest
-            await msg.reply_text(f"Clip {n} could not be sent ({type(e).__name__}). File: {path}"[:4000])
-    await msg.reply_text(f"Done: {sent} of {len(files)} clips sent.")
+        files = [os.path.abspath(os.path.join(HERE, m["file"])) for m in json.load(f)]
+    caps = read_caps(started)
+    for path in files:
+        if path not in stats["tried"]:
+            stats["sent"] += await send_clip(msg, path, caps)
+    await msg.reply_text(f"Done: {stats['sent']} of {len(files)} clips sent."
+                         + ("" if caps else "\nNo suggested captions this time (the caption step failed). Send the link again to retry (it reuses the finished work)."))
 
 
 @guarded
@@ -162,7 +182,10 @@ async def on_text(update, context):
     msg = update.message
     url = find_url(msg.text)
     if not url:
-        await msg.reply_text("Send a YouTube link (or /start for help).")
+        hint = ("That Twitch link is not a past broadcast or a clip (a live channel link will not work). "
+                "Send a link like twitch.tv/videos/123456789 or a clip link.") if "twitch.tv" in (msg.text or "").lower() else \
+            "Send a YouTube or Twitch link (or /start for help)."
+        await msg.reply_text(hint)
         return
     if state["job"]:
         await msg.reply_text("Busy with another job. /status or /cancel.")
@@ -170,20 +193,27 @@ async def on_text(update, context):
     cmd = [sys.executable, "-u", "clipper.py", url, "--vertical", "--best-available"]
     if state["clips"]:
         cmd += ["--clips", str(state["clips"])]
-    if state["campaign"]:
-        cmd += ["--campaign", state["campaign"]]
+    cmd += ["--campaign", state["campaign"] or "auto"]  # auto: matching campaign, else captions from the clip text only
     started = time.time() - 1
     env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-    proc = await asyncio.create_subprocess_exec(*cmd, cwd=HERE, env=env, stdout=asyncio.subprocess.PIPE,
-                                                stderr=asyncio.subprocess.STDOUT)
-    state["job"] = job = {"proc": proc, "cancelled": False}
+    state["job"] = job = {"proc": None, "cancelled": False}  # claimed before any await, so a second link can't start a second job
+    proc = None
     try:
+        # limit: yt-dlp progress uses \r, so a long download is one huge "line"; the 64 KB default raised and killed the handler
+        proc = await asyncio.create_subprocess_exec(*cmd, cwd=HERE, env=env, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.STDOUT, limit=1 << 24)
+        job["proc"] = proc
         await msg.reply_text("Started. Downloading audio...")
         lines, last = [], "Downloading audio..."
+        stats = {"tried": set(), "sent": 0}
         async for raw in proc.stdout:
             line = raw.decode("utf-8", "replace").strip()
             print(line)
             lines.append(line)
+            if line.startswith("ready: "):  # a clip was just cut: send it now, with its captions, don't wait for the rest
+                path = os.path.abspath(os.path.join(HERE, line[7:]))
+                stats["tried"].add(path)
+                stats["sent"] += await send_clip(msg, path, read_caps(started))
             for prefix, text in PROGRESS:
                 if line.startswith(prefix) and text != last:
                     last = text
@@ -195,12 +225,14 @@ async def on_text(update, context):
             await msg.reply_text(f"Job failed: {failure_text(lines)}")
             # exit 1 with some clips cut is a partial failure: still send what exists
             if any(l.startswith("[") for l in lines):
-                await send_results(msg, started)
+                await send_results(msg, started, stats)
         else:
-            await send_results(msg, started)
+            await send_results(msg, started, stats)
     except Exception as e:
         await msg.reply_text(f"Job error: {type(e).__name__}: {e}"[:500])
     finally:
+        if proc and proc.returncode is None:  # the handler died but the clipper did not: never leave it running unseen
+            kill_tree(proc)
         state["job"] = None
 
 
@@ -209,15 +241,26 @@ def main():
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not token:
         sys.exit("error: TELEGRAM_BOT_TOKEN not set in .env")
+    import socket
+    lock = socket.socket()  # held until this process dies: a second copy fails here instead of fighting over the token
+    try:
+        lock.bind(("127.0.0.1", 47913))
+    except OSError:
+        print("The bot is already running in another window. Close that one first, or just use it.")
+        sys.exit(3)
     app = (Application.builder().token(token).concurrent_updates(True)  # so /cancel works mid-job
            .read_timeout(120).write_timeout(300).build())
+
+    async def on_error(update, context):  # network blips are retried by the library; just say so instead of crashing
+        print(f"telegram error (continuing): {type(context.error).__name__}: {context.error}"[:300])
+    app.add_error_handler(on_error)
     for name, fn in (("start", start), ("help", start), ("campaign", campaign_cmd), ("clips", clips_cmd),
                      ("status", status_cmd), ("cancel", cancel_cmd)):
         app.add_handler(CommandHandler(name, fn))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.add_handler(MessageHandler(filters.ALL & ~filters.TEXT, start))  # non-text from strangers still gets the one reply
     print("bot running (Ctrl+C to stop)")
-    app.run_polling()
+    app.run_polling(bootstrap_retries=-1)  # no internet when it starts: keep trying instead of exiting
 
 
 if __name__ == "__main__":

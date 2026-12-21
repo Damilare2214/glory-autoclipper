@@ -1,4 +1,5 @@
-﻿"""TikTok caption suggestions per clip: batched, provider failover (reuses select_clips), cached."""
+"""TikTok caption suggestions per clip: batched, provider failover (reuses select_clips), cached."""
+import glob
 import hashlib
 import json
 import os
@@ -7,7 +8,7 @@ import time
 
 from select_clips import _Unusable, _call, _extract_results
 
-VERSION = "c3"  # bump when the prompt or filtering changes so cached captions are invalidated
+VERSION = "c4"  # bump when the prompt or filtering changes so cached captions are invalidated
 GENERIC = {"#fyp", "#foryou", "#foryoupage", "#viral", "#trend", "#trending", "#vibes", "#tiktok", "#explore"}
 
 SYSTEM = """You write TikTok caption options for short clips. You get a campaign (context, language, tone, rules, required hashtags)
@@ -15,6 +16,7 @@ and clips, each with the transcript of what is said in it (auto-generated, may c
 For each clip write exactly 3 caption options, each under 100 characters, with no hashtags inside them.
 Style:
 - Short and punchy. Vary the 3 options: one a question, one a reaction, one a short teaser.
+- Put the single BEST option first: the one most likely to make people stop and watch while staying true to the clip. Only the first is posted.
 - You may mention that it is from the film and name the artist, as the campaign context allows.
 - Do NOT copy lyrics or lines from the transcript word for word; paraphrase or react instead.
 Truthfulness:
@@ -26,6 +28,27 @@ Hashtags: give at most 2 specific, relevant hashtags per clip (starting with #).
 Reply with ONLY JSON, no prose:
 {"results":[{"id":<int>,"captions":["<a>","<b>","<c>"],"hashtags":["#x"]}]}
 Return exactly one result per input clip."""
+
+
+GENERAL = {  # used when no campaign matches the video: captions come only from what each clip says
+    "name": "general",
+    "context": "A clip from a longer video. Caption only what the clip itself says. Do not name any artist, film, brand or person unless the clip text does.",
+    "language": "English", "hashtags": [], "hashtags_max": 2, "tone": "short, engaging, safe",
+    "rules": ["English only", "No false claims or unverifiable info", "Nothing that makes anyone look bad"],
+}
+
+
+def auto_campaign(label, folder):
+    """The campaign whose "keywords" appear in the video's title/channel/tags (label), else GENERAL.
+    shortcut: plain substring match on the label; add keywords to a campaign file if it is not picked."""
+    low, best = label.lower(), (0, GENERAL)
+    for p in sorted(glob.glob(os.path.join(folder, "*.json"))):
+        with open(p, encoding="utf-8") as f:
+            c = json.load(f)
+        hits = sum(low.count(k.lower()) for k in c.get("keywords", []))
+        if hits > best[0]:
+            best = (hits, c)
+    return best[1]
 
 
 def _key(campaign, text):
@@ -161,9 +184,8 @@ def format_captions(entries, header):
     """entries: [(clip filename, {"captions","hashtags"})] -> text for captions.txt"""
     lines = [header, ""]
     for name, r in entries:
-        k = len(r["captions"])
-        lines.append(name + ("" if k == 3 else f"  [ONLY {k} of 3 captions: re-run to retry]" if k else "  [NO captions generated: re-run to retry]"))
-        lines += [f"  {i}. {c}" for i, c in enumerate(r["captions"], 1)]
-        lines += [f"  hashtags: {' '.join(r['hashtags'])}", ""]
+        lines.append(name + ("" if r["captions"] else "  [NO caption generated: re-run to retry]"))
+        lines += [f"  {r['captions'][0]}"] if r["captions"] else []  # the model lists its best caption first
+        lines += ([f"  hashtags: {' '.join(r['hashtags'])}"] if r["hashtags"] else []) + [""]
     return "\n".join(lines)
 

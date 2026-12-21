@@ -15,8 +15,8 @@ from dotenv import load_dotenv
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))  # API keys, so no per-session setup
 
 from crop import crop_clip, describe, require_opencv
-from captions import format_captions, suggest
-from download import DownloadFailed, download_audio, download_ranges, range_path, video_id
+from captions import auto_campaign, format_captions, suggest
+from download import DownloadFailed, download_audio, download_ranges, range_path, video_info
 from select_clips import select_clips
 from transcribe import TranscribeError, transcribe
 
@@ -43,13 +43,16 @@ def main():
                     help="how --vertical crops: centred, or following the main face (overrides clip.crop_mode)")
     ap.add_argument("--recrop", action="store_true",
                     help="rebuild the clips from the saved uncropped pieces in work/raw/<id>/ without downloading video")
+    ap.add_argument("--include-used", action="store_true",
+                    help="ignore the history of earlier runs and allow the same moments again (default: new moments only)")
     ap.add_argument("--clips", type=int, metavar="N", help="output up to N clips (overrides clip.top_n)")
     ap.add_argument("--min", type=float, metavar="SEC", help="shortest clip in seconds (overrides clip.min_sec)")
     ap.add_argument("--max", type=float, metavar="SEC", help="longest clip in seconds (overrides clip.max_sec)")
-    ap.add_argument("--campaign", metavar="NAME", help="write TikTok caption suggestions using campaigns/NAME.json")
+    ap.add_argument("--campaign", metavar="NAME", help="write TikTok caption suggestions using campaigns/NAME.json; "
+                    "'auto' picks the campaign whose keywords match the video's title, else plain captions from the clip text")
     args = ap.parse_args()
-    campaign = None
-    if args.campaign:
+    campaign, auto = None, args.campaign == "auto"
+    if args.campaign and not auto:
         path = os.path.join("campaigns", f"{args.campaign}.json")
         if not os.path.exists(path):
             ap.error(f"no campaign file {path}")
@@ -83,12 +86,15 @@ def main():
     os.makedirs(cfg["work_dir"], exist_ok=True)
     os.makedirs(cfg["clips_dir"], exist_ok=True)
 
-    audio = None
+    audio, label = None, ""
     try:
         if local:
             stem = os.path.splitext(os.path.basename(args.url))[0]
+            label = stem
         else:
-            stem = video_id(args.url, cookies)  # a small metadata request, no media
+            info = video_info(args.url, cookies)  # a small metadata request, no media
+            stem = info["id"]
+            label = " ".join([info.get("title") or "", info.get("channel") or "", " ".join(info.get("tags") or [])])
             if not os.path.exists(os.path.join(cfg["work_dir"], f"{stem}.transcript.json")):
                 if args.recrop:
                     sys.exit("error: nothing to recrop yet: run once without --recrop first")
@@ -104,29 +110,51 @@ def main():
     if audio:
         os.remove(audio)  # transcript is cached; audio no longer needed
 
-    print("selecting clips...")
+    if auto:
+        campaign = auto_campaign(label, "campaigns")
+        print(f"campaign (picked from the video): {campaign['name']}")
+
+    # clips made on earlier runs of this video are skipped, so the same link again means NEW clips
+    used_path = os.path.join(cfg["work_dir"], f"{stem}.used.json")
+    keep_history = not (args.recrop or args.include_used)  # --recrop must pick the same clips again
+    used = []
+    old_run = os.path.join(cfg["clips_dir"], f"{stem}.json")  # runs from before this history existed left only this file
+    src = used_path if os.path.exists(used_path) else old_run
+    if keep_history and os.path.exists(src):
+        with open(src, encoding="utf-8") as f:
+            used = [(u["start"], u["end"]) if isinstance(u, dict) else tuple(u) for u in json.load(f)]
+        with open(used_path, "w", encoding="utf-8") as f:  # saved now: the old file gets overwritten by this run
+            json.dump(used, f)
+    print("selecting clips..." + (f" (skipping {len(used)} already used)" if used else ""))
     try:
         picks = select_clips(words, cfg["clip"], cfg["providers"], cfg["work_dir"], stem,
-                             args.best_available)
+                             args.best_available, used)
     except RuntimeError as e:
         sys.exit(f"error: {e}")
 
     raw_dir = os.path.join(cfg["work_dir"], "raw", stem)  # uncropped pieces, kept so --recrop never re-downloads
     ranges = [(c["start"], c["end"] + PAD) for c in picks]
-    if local:
-        results = [(None, None)] * len(picks)
-    elif args.recrop:
-        have = [range_path(raw_dir, stem, a, b, dl["max_height"]) for a, b in ranges]
-        results = [(p, None) if os.path.exists(p) else (None, f"no saved piece for this clip in {raw_dir}") for p in have]
-    else:
-        os.makedirs(raw_dir, exist_ok=True)
-        results = download_ranges(args.url, ranges, stem, raw_dir, dl["max_height"], cookies)
-    meta, failed, texts = [], [], []
+    names = [re.sub(r"[^\w\- ]", "", c["title"]).strip().replace(" ", "_")[:50] or "clip" for c in picks]
+    outs = [os.path.join(cfg["clips_dir"], f"{stem}_{n:02d}_{name}.mp4") for n, name in enumerate(names, 1)]
+
+    if campaign:  # captions first (they only need the transcript), so every clip can go out with its caption the moment it is cut
+        header = f"# video: {stem} | campaign: {campaign['name']}"
+        try:
+            caps = suggest([{"text": c["text"]} for c in picks], campaign, cfg["providers"], cfg["clip"],
+                           os.path.join(cfg["work_dir"], f"{stem}.captions.json"))
+            report = format_captions([(os.path.basename(o), r) for o, r in zip(outs, caps)], header)
+        except RuntimeError as e:
+            report = f"{header}\n\ncaptions failed (clips are fine; re-run to retry): {e}\n"
+        print(f"\n{report}")
+        with open(os.path.join(cfg["clips_dir"], "captions.txt"), "w", encoding="utf-8") as f:
+            f.write(report)  # always overwritten, so it never shows another run's captions
+
+    meta, failed = [], []
     vertical = cfg["clip"]["vertical"]
-    for n, (c, (piece, err)) in enumerate(zip(picks, results), 1):
-        name = re.sub(r"[^\w\- ]", "", c["title"]).strip().replace(" ", "_")[:50] or "clip"
-        out = os.path.join(cfg["clips_dir"], f"{stem}_{n:02d}_{name}.mp4")
-        note = ""
+
+    def finish(i, piece, err):
+        """Cut/crop clip i, then announce it ("ready: <file>") so the Telegram bot can send it right away."""
+        c, out, note = picks[i], outs[i], ""
         try:
             if err:
                 raise RuntimeError(err)
@@ -139,28 +167,29 @@ def main():
             else:
                 shutil.copy2(piece, out)  # already cut and keyframe-accurate
         except (RuntimeError, subprocess.CalledProcessError) as e:
-            failed.append(f"clip {n} ({c['start']:.0f}-{c['end']:.0f}s): {e}")
-            continue
+            failed.append(f"clip {i + 1} ({c['start']:.0f}-{c['end']:.0f}s): {e}")
+            return
         meta.append({"file": out, **{k: c[k] for k in ("start", "end", "score", "title", "reason")}})
-        texts.append(c["text"])
+        if keep_history:  # recorded per clip, so a crash later in the batch still remembers what was already made
+            used.append((c["start"], c["end"]))
+            with open(used_path, "w", encoding="utf-8") as f:
+                json.dump(used, f)
         below = " (below min_score)" if c["score"] < cfg["clip"]["min_score"] else ""
         print(f"[{c['score']:.0f}]{below} {out}\n     {c['reason']}" + (f"\n     crop: {note}" if note else ""))
+        print(f"ready: {out}", flush=True)
+
+    if local:
+        for i in range(len(picks)):
+            finish(i, None, None)
+    elif args.recrop:
+        for i, (a, b) in enumerate(ranges):
+            p = range_path(raw_dir, stem, a, b, dl["max_height"])
+            finish(i, p if os.path.exists(p) else None, None if os.path.exists(p) else f"no saved piece for this clip in {raw_dir}")
+    else:
+        os.makedirs(raw_dir, exist_ok=True)
+        download_ranges(args.url, ranges, stem, raw_dir, dl["max_height"], cookies, on_piece=lambda i, r: finish(i, *r))
     with open(os.path.join(cfg["clips_dir"], f"{stem}.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2, ensure_ascii=False)
-
-    if campaign and meta:
-        header = f"# video: {stem} | campaign: {campaign['name']}"
-        try:
-            caps = suggest([{"text": t} for t in texts], campaign, cfg["providers"], cfg["clip"],
-                           os.path.join(cfg["work_dir"], f"{stem}.captions.json"))
-            report = format_captions([(os.path.basename(m["file"]), r) for m, r in zip(meta, caps)], header)
-        except RuntimeError as e:
-            report = f"{header}\n\ncaptions failed (clips are fine; re-run to retry): {e}\n"
-            print(f"\n{report}")
-        else:
-            print(f"\n{report}")
-        with open(os.path.join(cfg["clips_dir"], "captions.txt"), "w", encoding="utf-8") as f:
-            f.write(report)  # always overwritten, so it never shows another run's captions
 
     verb = "cut" if local else "recropped" if args.recrop else "downloaded"
     print(f"\n{len(meta)} of {len(picks)} clips {verb}" + (f", {len(failed)} failed: re-run to retry" if failed else ""))

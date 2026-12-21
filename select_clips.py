@@ -289,9 +289,16 @@ def _pick(ranked, min_score, top_n, max_overlap, picks=()):
     return picks
 
 
-def select_clips(words, cfg, providers, work_dir, stem, best_available=False):
+def unused(ranked, used, max_overlap):
+    """`ranked` without moments that overlap a clip made on an earlier run by more than max_overlap seconds."""
+    return [c for c in ranked if all(min(c["end"], e) - max(c["start"], s) <= max_overlap for s, e in used)]
+
+
+def select_clips(words, cfg, providers, work_dir, stem, best_available=False, used=()):
+    """used: [(start, end)] of clips already made from this video; they and their neighbours are skipped, so
+    sending the same link again gives new clips. The candidate pool grows with it so fresh moments remain."""
     sents = build_sentences(words, cfg.get("split_gap_sec", 1.0))
-    cands = build_candidates(sents, cfg["min_sec"], cfg["max_sec"], cfg["max_candidates"],
+    cands = build_candidates(sents, cfg["min_sec"], cfg["max_sec"], cfg["max_candidates"] + 5 * len(used),
                              cfg.get("min_start_gap_sec"))
     if not cands:
         span = sents[-1]["end"] - sents[0]["start"] if sents else 0
@@ -301,6 +308,10 @@ def select_clips(words, cfg, providers, work_dir, stem, best_available=False):
     cache = score_candidates(cands, providers, cfg, os.path.join(work_dir, f"{stem}.scores.json"))
     ranked = sorted(({**c, **cache[c["key"]]} for c in cands), key=lambda c: -c["score"])
     ov = cfg.get("max_overlap_sec", 3)
+    ranked = unused(ranked, used, ov)
+    if not ranked:
+        raise RuntimeError("every moment of this video has already been used for earlier clips. "
+                           "Nothing new is left to cut from it.")
     picks = _pick(ranked, cfg["min_score"], cfg["top_n"], ov)
     if not picks and not best_available:
         raise RuntimeError(f"scoring complete ({len(cands)} of {len(cands)} candidates), but the best clip scored "

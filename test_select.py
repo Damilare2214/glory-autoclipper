@@ -1,4 +1,4 @@
-﻿"""Offline checks (no network): python test_select.py"""
+"""Offline checks (no network): python test_select.py"""
 import select_clips as s
 from download import explain
 
@@ -361,6 +361,10 @@ with tempfile.TemporaryDirectory() as td:
     state["fail"] = {}
     res2 = download.download_ranges("u", rng, "x", td, 720, sleep=waits.append)
     assert state["calls"] == [40, 60] and all(r[0] for r in res2)
+    # on_piece fires once per range, in order, as each finishes (this is what lets the bot send clips live)
+    seen = []
+    download.download_ranges("u", rng, "x", td, 720, sleep=waits.append, on_piece=lambda i, r: seen.append((i, bool(r[0]))))
+    assert seen == [(0, True), (1, True), (2, True), (3, True)]
     # a different max height is a different file
     assert download.range_path(td, "x", 0, 10, 720) != download.range_path(td, "x", 0, 10, 1080)
 download._run, download.download_range_func = real_run, real_range_func
@@ -487,17 +491,29 @@ try:
         assert cp.suggest(clips[:1], CAMP, [], cfg3, p2)[0]["captions"] == ["only"] and _json.load(open(p2)) == {}
 finally:
     cp._batch = real_cb
-txt = cp.format_captions([("a.mp4", {"captions": ["1", "2", "3"], "hashtags": ["#t"]}), ("b.mp4", {"captions": ["1"], "hashtags": []})], "# video: v | campaign: c")
-assert txt.startswith("# video: v | campaign: c") and "b.mp4  [ONLY 1 of 3" in txt and "a.mp4\n  1. 1" in txt
+txt = cp.format_captions([("a.mp4", {"captions": ["best", "2", "3"], "hashtags": ["#t"]}), ("b.mp4", {"captions": [], "hashtags": []})], "# video: v | campaign: c")
+assert txt.startswith("# video: v | campaign: c") and "b.mp4  [NO caption generated" in txt
+assert "a.mp4\n  best\n  hashtags: #t" in txt and "\n  2" not in txt and "\n  3" not in txt   # one caption per clip: the best (first)
+# repeat links: moments overlapping clips made earlier are skipped, the rest stay
+rk = [{"start": 0, "end": 20}, {"start": 10, "end": 30}, {"start": 17, "end": 37}, {"start": 50, "end": 70}]
+assert [c["start"] for c in s.unused(rk, [(0, 20)], 3)] == [17, 50] and s.unused(rk, [], 3) == rk
 import telegram_bot as tb
 assert tb.find_url("hey https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5s ok").startswith("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 assert tb.find_url("https://youtu.be/dQw4w9WgXcQ") and tb.find_url("https://youtube.com/shorts/dQw4w9WgXcQ")
 assert tb.find_url("https://example.com/watch?v=dQw4w9WgXcQ") is None and tb.find_url("hello") is None
+assert all(tb.find_url(u) for u in ("https://www.twitch.tv/videos/123456789", "https://www.twitch.tv/somechan/clip/Fast-Slug_1?filter=clips",
+                                     "https://clips.twitch.tv/FaintLightGull-x1", "hey https://m.twitch.tv/videos/1 ok"))
+assert tb.find_url("twitch.tv/videos/2345678901?t=1h2m") == "https://twitch.tv/videos/2345678901?t=1h2m"   # pasted without https://
+assert tb.find_url("www.twitch.tv/chan/video/55") and tb.find_url("https://www.twitch.tv/chan/videos/55") and tb.find_url("HTTPS://CLIPS.TWITCH.TV/AbC-1")
+assert tb.find_url("https://www.twitch.tv/somechan") is None and tb.find_url("https://twitch.tv.evil.com/videos/1") is None
 assert tb.allowed_ids("1, 22;333,x") == {1, 22, 333} and tb.allowed_ids(None) == set()
 assert tb.is_authorized(22, "1,22") and not tb.is_authorized(5, "1,22") and not tb.is_authorized(5, "")
 assert tb.allowed_ids(" 111111111 , 222222222 ") == {111111111, 222222222}   # several IDs, spaces ignored
 assert tb.is_authorized(222222222, "111111111, 222222222") and tb.is_authorized(111111111, "111111111,222222222")
 assert not tb.is_authorized(333333333, "111111111,222222222") and not tb.is_authorized(1, None)
+assert cp.auto_campaign("Don Toliver - Nitrous (Official Film)", "campaigns")["name"] == "don-toliver-nitrous"
+assert cp.auto_campaign("Erykah Badu and The Alchemist | The Ebro Show", "campaigns")["name"] == "general"
+assert cp.GENERAL["hashtags"] == [] and not cp.auto_campaign("", "campaigns")["hashtags"]
 assert tb.parse_captions("# video: v | campaign: c\n\na.mp4\n  1. x\n  hashtags: #t\n\n")["a.mp4"] == "1. x\nhashtags: #t"
 assert tb.failure_text(["x", "error: rate limit hit", "done"]) == "error: rate limit hit"
 print("ok")

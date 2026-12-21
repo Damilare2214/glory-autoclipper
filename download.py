@@ -71,7 +71,7 @@ def _retryable(msg):
 
 
 def _run(url, opts, download, cookies):
-    opts = {"quiet": True, "no_warnings": True, "noplaylist": True, **NET_OPTS, **opts}
+    opts = {"quiet": True, "no_warnings": True, "noprogress": True, "noplaylist": True, **NET_OPTS, **opts}
     if cookies:
         opts["cookiesfrombrowser"] = (cookies,)
     try:
@@ -83,9 +83,9 @@ def _run(url, opts, download, cookies):
         raise DownloadFailed(f"Network or file error: {e}", True) from e
 
 
-def video_id(url, cookies=None):
+def video_info(url, cookies=None):
     """Metadata only, no media is downloaded. Also surfaces private/geo-blocked errors early."""
-    return _run(url, {}, False, cookies)["id"]
+    return _run(url, {}, False, cookies)
 
 
 def _mb(paths):
@@ -109,19 +109,24 @@ def range_path(out_dir, stem, start, end, max_height):
     return f"{out_dir}/{stem}.h{max_height}.{round(start * 1000)}-{round(end * 1000)}.mp4"
 
 
-def download_ranges(url, ranges, stem, out_dir, max_height=1080, cookies=None, sleep=time.sleep):
+def download_ranges(url, ranges, stem, out_dir, max_height=1080, cookies=None, sleep=time.sleep, on_piece=None):
     """Pass 2. One yt-dlp call per (start, end) range, each retried on failure (RETRY_WAITS between attempts).
     Returns [(path, None) | (None, reason)] in order. A clip that still fails is reported and skipped; finished
     pieces stay on disk and are not downloaded again on a re-run (the caller deletes them when everything worked).
     shortcut: each call re-reads the page metadata (a few KB, no media); fine for <=10-20 clips."""
     results, total = [], len(ranges)
     tmp = f"{out_dir}/{stem}.dl"
+
+    def add(r):  # on_piece(index, (path, reason)) fires as each range finishes, so callers can use clips while the rest download
+        results.append(r)
+        if on_piece:
+            on_piece(len(results) - 1, r)
     for n, (start, end) in enumerate(ranges, 1):
         final = range_path(out_dir, stem, start, end, max_height)
         tag = f"clip {n}/{total} ({start:.0f}-{end:.0f}s)"
         if os.path.exists(final) and os.path.getsize(final) > 0:
             print(f"{tag}: already downloaded, skipping")
-            results.append((final, None))
+            add((final, None))
             continue
         opts = {
             "format": video_format(max_height),
@@ -150,10 +155,10 @@ def download_ranges(url, ranges, stem, out_dir, max_height=1080, cookies=None, s
             os.remove(p)
         if err is None:
             print(f"{tag}: downloaded ({_mb([final]):.1f} MB)")
-            results.append((final, None))
+            add((final, None))
         else:
             print(f"{tag}: FAILED, skipping: {err}")
-            results.append((None, str(err)))
+            add((None, str(err)))
     got = [p for p, _ in results if p]
     print(f"pass 2 (video ranges, <= {max_height}p): {len(got)} of {total} clips, {_mb(got):.1f} MB on disk")
     return results
