@@ -16,7 +16,7 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))  #
 
 from crop import crop_clip, describe, require_opencv
 from captions import auto_campaign, format_captions, suggest
-from download import DownloadFailed, download_audio, download_ranges, range_path, video_info
+from download import DownloadFailed, download_audio, download_ranges, range_path, video_info, video_key
 from select_clips import select_clips
 from transcribe import TranscribeError, transcribe
 
@@ -93,7 +93,7 @@ def main():
             label = stem
         else:
             info = video_info(args.url, cookies)  # a small metadata request, no media
-            stem = info["id"]
+            stem = video_key(info, args.url)
             label = " ".join([info.get("title") or "", info.get("channel") or "", " ".join(info.get("tags") or [])])
             if not os.path.exists(os.path.join(cfg["work_dir"], f"{stem}.transcript.json")):
                 if args.recrop:

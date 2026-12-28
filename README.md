@@ -11,7 +11,7 @@ Turns a YouTube video into short, vertical (9:16) clips with caption suggestions
 1. Right-click the zip and choose **Extract All**. Open the extracted folder.
 2. Double-click **setup.bat** and answer the questions. If Python or ffmpeg is missing it installs them for you; when it says so, **close the window and double-click setup.bat again** (Windows only sees new programs in a new window).
 3. When setup shows all PASS, double-click **start_bot.bat** and leave the window open.
-4. In Telegram, send a YouTube link to your bot.
+4. In Telegram, send a video link to your bot (YouTube, Twitch, or most other video sites).
 5. Put your campaign's rules in a file in the `campaigns/` folder (copy `don-toliver-nitrous.json` as a template) and use `/campaign NAME` in the bot. The bundled campaign is only an example.
 
 ## Setup on Windows (details)
@@ -49,7 +49,11 @@ Re-run it any time; it is safe to repeat.
 
 ### 3. Start the bot
 
-Double-click **start_bot.bat**, then send a YouTube link to your bot in Telegram. Commands: `/campaign NAME`, `/clips N`, `/status`, `/cancel`. Keep the window open while it works.
+Double-click **start_bot.bat**, then send a video link to your bot in Telegram. Commands: `/campaign NAME`, `/clips N`, `/status`, `/cancel`. Keep the window open while it works.
+
+## Which links work
+
+YouTube, Twitch, and most sites that [yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md), plus direct video file links. These will not work: paid or DRM-protected services (Netflix and similar), streams that are still live, links to a whole playlist or channel, and videos without speech (clips are picked from what is said). Sites that require a login (Vimeo, often Instagram) need `download.cookies_from_browser` in `config.json`. A site can change and stop working; update with `python -m pip install -U "yt-dlp[curl-cffi]"`.
 
 ## Command line
 

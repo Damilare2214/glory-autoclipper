@@ -15,10 +15,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(HERE, ".env"))
 
 MAX_UPLOAD = 50 * 1024 * 1024  # Telegram bot API upload limit
-YT = re.compile(r"https?://(?:(?:www\.|m\.|music\.)?youtube\.com/(?:watch\?\S*?v=|shorts/|live/|embed/)|youtu\.be/)[\w-]{11}\S*")
-# Twitch VODs and clips, with or without https:// (people paste from the address bar); a bare channel link is a live stream, not matched
-TWITCH = re.compile(r"(?<![\w.])(?:https?://)?(?:(?:www\.|m\.|go\.)?twitch\.tv/(?:videos/\d+|\w+/(?:clip|video|v)/[\w-]+|\w+/videos/\d+)"
-                    r"|clips\.twitch\.tv/[\w-]+)\S*", re.I)
+# any web link (yt-dlp decides whether it can read it); "site.com/path" without https:// too, people paste from the address bar
+URL = re.compile(r"(?:https?://|(?<![\w.@/:-])(?:[\w-]+\.)+[a-z]{2,}/)\S+", re.I)
 PROGRESS = (  # (stdout prefix, message to send)
     ("pass 1 (audio)", "Downloading audio..."),
     ("transcribing", "Transcribing..."),
@@ -26,7 +24,7 @@ PROGRESS = (  # (stdout prefix, message to send)
     ("pass 2", "Cutting clips..."),
     ("captions:", "Writing captions..."),
 )
-HELP = ("Send me a YouTube or Twitch link and I'll cut it into clips, each sent with one suggested caption as soon as it is ready.\n"
+HELP = ("Send me a video link (YouTube, Twitch and most other sites) and I'll cut it into clips, each sent with one suggested caption as soon as it is ready.\n"
         "Send the same link again for NEW clips (moments already used are skipped).\n"
         "/campaign NAME - force a caption campaign (no name: list them). Default: auto, picked from each video's title\n"
         "/clips N - number of clips\n/status - is a job running\n/cancel - stop the running job\n\n"
@@ -36,10 +34,11 @@ state = {"campaign": None, "clips": None, "job": None}  # job: {"proc", "cancell
 
 
 def find_url(text):
-    m = YT.search(text or "") or TWITCH.search(text or "")
+    m = URL.search(text or "")
     if not m:
         return None
-    return m.group(0) if m.group(0).lower().startswith("http") else "https://" + m.group(0)
+    url = m.group(0).rstrip(".,;:!?)]}>\"'")
+    return url if url.lower().startswith("http") else "https://" + url
 
 
 def allowed_ids(raw):
@@ -182,10 +181,7 @@ async def on_text(update, context):
     msg = update.message
     url = find_url(msg.text)
     if not url:
-        hint = ("That Twitch link is not a past broadcast or a clip (a live channel link will not work). "
-                "Send a link like twitch.tv/videos/123456789 or a clip link.") if "twitch.tv" in (msg.text or "").lower() else \
-            "Send a YouTube or Twitch link (or /start for help)."
-        await msg.reply_text(hint)
+        await msg.reply_text("Send me a video link (or /start for help).")
         return
     if state["job"]:
         await msg.reply_text("Busy with another job. /status or /cancel.")
@@ -237,7 +233,8 @@ async def on_text(update, context):
 
 
 def main():
-    from telegram.ext import Application, CommandHandler, MessageHandler, filters
+    from telegram import Update
+    from telegram.ext import Application, CommandHandler, MessageHandler, TypeHandler, filters
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     if not token:
         sys.exit("error: TELEGRAM_BOT_TOKEN not set in .env")
@@ -254,6 +251,12 @@ def main():
     async def on_error(update, context):  # network blips are retried by the library; just say so instead of crashing
         print(f"telegram error (continuing): {type(context.error).__name__}: {context.error}"[:300])
     app.add_error_handler(on_error)
+
+    async def log_update(update, context):  # one line per incoming message, so "it did not answer" can be traced
+        u, m = update.effective_user, update.effective_message
+        with open(os.path.join(HERE, "bot_activity.log"), "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S')} from={u.id if u else None} text={((m.text or '') if m else '')[:60]!r}\n")
+    app.add_handler(TypeHandler(Update, log_update), group=-1)
     for name, fn in (("start", start), ("help", start), ("campaign", campaign_cmd), ("clips", clips_cmd),
                      ("status", status_cmd), ("cancel", cancel_cmd)):
         app.add_handler(CommandHandler(name, fn))

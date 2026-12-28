@@ -1,4 +1,4 @@
-yt-dlp
+yt-dlp[curl-cffi]
 faster-whisper
 openai
 opencv-python-headless<5

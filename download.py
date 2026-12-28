@@ -1,6 +1,7 @@
 """Two-pass yt-dlp download: small audio-only file first (for transcription), then only the chosen time ranges.
 Range downloads retry on network errors and keep finished clips, so a re-run only fetches what is missing."""
 import glob
+import hashlib
 import os
 import re
 import time
@@ -24,7 +25,9 @@ FFMPEG_INPUT_ARGS = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_
 
 def video_format(max_height):
     h = f"[height<={max_height}]"
-    return f"bv*{h}[ext=mp4]+ba[ext=m4a]/b{h}[ext=mp4]/bv*{h}+ba/b{h}"
+    # the last choices are for sites that do not report a height: unknown is allowed, else the smallest there is
+    u = f"[height<=?{max_height}]"
+    return f"bv*{h}[ext=mp4]+ba[ext=m4a]/b{h}[ext=mp4]/bv*{h}+ba/b{h}/bv*{u}+ba/b{u}/wv*+ba/w"
 
 # (substring of yt-dlp message, human explanation) - first match wins. These are permanent: never retried.
 _REASONS = [
@@ -37,6 +40,9 @@ _REASONS = [
     ("has been removed", "The video was removed."),
     ("video unavailable", "The video is unavailable (deleted, removed, or never existed)."),
     ("is not available", "The video is unavailable."),
+    ("drm protected", "This site protects its videos (DRM), so they cannot be downloaded."),
+    ("login required", "This site needs a login. Set download.cookies_from_browser (e.g. \"chrome\") in config.json."),
+    ("use --cookies", "This site only gives the video to logged-in users. Log in to it in your browser and set download.cookies_from_browser (e.g. \"chrome\") in config.json."),
     ("unsupported url", "This URL is not supported by yt-dlp."),
     ("sign in to confirm you", "The site wants a login/bot check. Set download.cookies_from_browser in config.json."),
 ]
@@ -85,7 +91,21 @@ def _run(url, opts, download, cookies):
 
 def video_info(url, cookies=None):
     """Metadata only, no media is downloaded. Also surfaces private/geo-blocked errors early."""
-    return _run(url, {}, False, cookies)
+    info = _run(url, {"extract_flat": "in_playlist"}, False, cookies)
+    if info.get("_type") == "playlist":
+        raise DownloadFailed("That link holds several videos. Send the link to one video.")
+    if info.get("is_live"):
+        raise DownloadFailed("That stream is still live. Send the link again after it ends.")
+    return info
+
+
+def video_key(info, url):
+    """Name for a video's cached files. YouTube/Twitch ids are unique; other sites reuse ids like "video",
+    so those get a hash of the page address (otherwise one video would reuse another's transcript)."""
+    if info.get("extractor_key") in ("Youtube", "TwitchVod", "TwitchClips"):
+        return info["id"]
+    page = info.get("webpage_url") or url
+    return re.sub(r"[^\w-]", "_", str(info["id"]))[:40] + "_" + hashlib.sha1(page.encode()).hexdigest()[:8]
 
 
 def _mb(paths):

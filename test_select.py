@@ -500,12 +500,17 @@ assert [c["start"] for c in s.unused(rk, [(0, 20)], 3)] == [17, 50] and s.unused
 import telegram_bot as tb
 assert tb.find_url("hey https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5s ok").startswith("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 assert tb.find_url("https://youtu.be/dQw4w9WgXcQ") and tb.find_url("https://youtube.com/shorts/dQw4w9WgXcQ")
-assert tb.find_url("https://example.com/watch?v=dQw4w9WgXcQ") is None and tb.find_url("hello") is None
+assert tb.find_url("hello") is None and tb.find_url("mail me@x.com/a") is None and tb.find_url("file:///c:/x.mp4") is None
 assert all(tb.find_url(u) for u in ("https://www.twitch.tv/videos/123456789", "https://www.twitch.tv/somechan/clip/Fast-Slug_1?filter=clips",
                                      "https://clips.twitch.tv/FaintLightGull-x1", "hey https://m.twitch.tv/videos/1 ok"))
 assert tb.find_url("twitch.tv/videos/2345678901?t=1h2m") == "https://twitch.tv/videos/2345678901?t=1h2m"   # pasted without https://
 assert tb.find_url("www.twitch.tv/chan/video/55") and tb.find_url("https://www.twitch.tv/chan/videos/55") and tb.find_url("HTTPS://CLIPS.TWITCH.TV/AbC-1")
-assert tb.find_url("https://www.twitch.tv/somechan") is None and tb.find_url("https://twitch.tv.evil.com/videos/1") is None
+# any site is accepted, with or without https://, and sentence punctuation is not part of the link
+assert tb.find_url("watch https://vimeo.com/76979871.") == "https://vimeo.com/76979871"
+assert tb.find_url("www.tiktok.com/@a/video/1") == "https://www.tiktok.com/@a/video/1" and tb.find_url("kick.com/chan/videos/abc")
+assert download.video_key({"id": "abc", "extractor_key": "Youtube"}, "u") == "abc"
+g = lambda u: download.video_key({"id": "my video?", "extractor_key": "Generic"}, u)
+assert g("https://a.com/1") != g("https://b.com/1") and g("https://a.com/1").startswith("my_video__")
 assert tb.allowed_ids("1, 22;333,x") == {1, 22, 333} and tb.allowed_ids(None) == set()
 assert tb.is_authorized(22, "1,22") and not tb.is_authorized(5, "1,22") and not tb.is_authorized(5, "")
 assert tb.allowed_ids(" 111111111 , 222222222 ") == {111111111, 222222222}   # several IDs, spaces ignored
