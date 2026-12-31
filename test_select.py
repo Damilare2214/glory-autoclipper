@@ -521,4 +521,11 @@ assert cp.auto_campaign("Erykah Badu and The Alchemist | The Ebro Show", "campai
 assert cp.GENERAL["hashtags"] == [] and not cp.auto_campaign("", "campaigns")["hashtags"]
 assert tb.parse_captions("# video: v | campaign: c\n\na.mp4\n  1. x\n  hashtags: #t\n\n")["a.mp4"] == "1. x\nhashtags: #t"
 assert tb.failure_text(["x", "error: rate limit hit", "done"]) == "error: rate limit hit"
+# the caption drawn on the video: emoji and ASS control characters removed, drive colon escaped for ffmpeg
+import tempfile, crop
+with tempfile.TemporaryDirectory() as d:
+    flt = crop.caption_filter("Wild {\\b1} shout \U0001F384\nnow", os.path.join(d, "a.mp4"), 404, 720)
+    ass = open(os.path.join(d, "a.ass"), encoding="utf-8").read()
+    assert ass.rstrip().endswith(",Cap,Wild b1 shout now"), ass
+    assert flt.startswith("ass=filename='") and "\\" not in flt.replace("\\:", ""), flt
 print("ok")

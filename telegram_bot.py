@@ -24,7 +24,7 @@ PROGRESS = (  # (stdout prefix, message to send)
     ("pass 2", "Cutting clips..."),
     ("captions:", "Writing captions..."),
 )
-HELP = ("Send me a video link (YouTube, Twitch and most other sites) and I'll cut it into clips, each sent with one suggested caption as soon as it is ready.\n"
+HELP = ("Send me a video link (YouTube, Twitch and most other sites) and I'll cut it into clips, each with its caption written on the video, sent as soon as it is ready.\n"
         "Send the same link again for NEW clips (moments already used are skipped).\n"
         "/campaign NAME - force a caption campaign (no name: list them). Default: auto, picked from each video's title\n"
         "/clips N - number of clips\n/status - is a job running\n/cancel - stop the running job\n\n"
@@ -144,8 +144,9 @@ def read_caps(started):
 
 
 async def send_clip(msg, path, caps):
-    """Send one clip with its suggested captions. True if it went out; a failure never stops the others."""
-    text = (caps.get(os.path.basename(path)) or "")[:1000]
+    """Send one clip (its caption is drawn on it) with just the hashtags as text. True if it went out; a failure never stops the others."""
+    lines = (caps.get(os.path.basename(path)) or "").splitlines()
+    text = "\n".join(l.split("hashtags:", 1)[1].strip() for l in lines if l.strip().startswith("hashtags:"))[:1000]
     try:
         if os.path.getsize(path) > MAX_UPLOAD:
             await msg.reply_text(f"A clip is over Telegram's 50 MB limit. File: {path}\n{text}"[:4000])

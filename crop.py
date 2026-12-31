@@ -4,6 +4,7 @@ Output keeps the source resolution: crop only, no scaling (1920x1080 -> 606x1080
 Shots come from ffmpeg scene detection; faces from OpenCV's bundled Haar cascade, sampled a few times a second.
 Everything is relative to the clip start, so it works on a downloaded piece or on a time range of a local file."""
 import json
+import os
 import re
 import statistics
 import subprocess
@@ -134,7 +135,34 @@ def x_at(plans, t):
     return kf[-1][1]
 
 
-def crop_clip(src, out, mode="subject", start=None, end=None, faces=face_samples):
+def caption_filter(text, out, w, h):
+    """Write <out>.ass and return the ffmpeg filter that draws `text` on a w x h video: black on a white box,
+    centred, 15% down (below TikTok's top tabs). libass wraps long lines."""
+    path = os.path.splitext(out)[0] + ".ass"
+    text = re.sub("[\U00010000-\U0010FFFF\u2600-\u27BF\uFE0F\u200D]", "", text)  # emoji would draw as flat outlines
+    text = " ".join(re.sub(r"[{}\\]", "", text).split())  # { } and backslash are ASS control characters
+    rw = round(1920 * w / h)  # layout canvas with the video's shape, so letters are not stretched
+    size = round(min(rw, 1920) * 0.055)
+    side = round(rw * 0.09)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {rw}
+PlayResY: 1920
+WrapStyle: 0
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,Arial,{size},&H00000000,&H00FFFFFF,&H00FFFFFF,-1,3,14,0,8,{side},{side},288,1
+
+[Events]
+Format: Layer, Start, End, Style, Text
+Dialogue: 0,0:00:00.00,9:00:00.00,Cap,{text}
+""")
+    return "ass=filename='" + path.replace("\\", "/").replace(":", "\\:") + "'"
+
+
+def crop_clip(src, out, mode="subject", start=None, end=None, faces=face_samples, caption=None):
     """Write `out` as a 9:16 crop of src (or of src[start:end]). Returns {"mode", "shots", "face_shots"}."""
     w, h, full = probe(src)
     dur = (end - start) if start is not None else full
@@ -153,8 +181,10 @@ def crop_clip(src, out, mode="subject", start=None, end=None, faces=face_samples
         expr = x_expr(plans)
     else:
         expr = f"{(w - cw) / 2:.1f}"
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *seek, "-i", src, "-vf",
-                    f"crop=w={cw}:h={ch}:x='{expr}':y='(in_h-out_h)/2'", "-c:v", "libx264", "-preset", "veryfast",
+    vf = f"crop=w={cw}:h={ch}:x='{expr}':y='(in_h-out_h)/2'"
+    if caption:
+        vf += "," + caption_filter(caption, out, cw, ch)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *seek, "-i", src, "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
                     "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", out], check=True)
     return info
 

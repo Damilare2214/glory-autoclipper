@@ -51,6 +51,10 @@ Re-run it any time; it is safe to repeat.
 
 Double-click **start_bot.bat**, then send a video link to your bot in Telegram. Commands: `/campaign NAME`, `/clips N`, `/status`, `/cancel`. Keep the window open while it works.
 
+## Captions
+
+Each clip gets one caption written on the video, near the top (not subtitles). The Telegram message carries only the hashtags, if the campaign has any.
+
 ## Which links work
 
 YouTube, Twitch, and most sites that [yt-dlp supports](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md), plus direct video file links. These will not work: paid or DRM-protected services (Netflix and similar), streams that are still live, links to a whole playlist or channel, and videos without speech (clips are picked from what is said). Sites that require a login (Vimeo, often Instagram) need `download.cookies_from_browser` in `config.json`. A site can change and stop working; update with `python -m pip install -U "yt-dlp[curl-cffi]"`.

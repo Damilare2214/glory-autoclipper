@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))  # API keys, so no per-session setup
 
-from crop import crop_clip, describe, require_opencv
+from crop import caption_filter, crop_clip, describe, probe, require_opencv
 from captions import auto_campaign, format_captions, suggest
 from download import DownloadFailed, download_audio, download_ranges, range_path, video_info, video_key
 from select_clips import select_clips
@@ -23,9 +23,11 @@ from transcribe import TranscribeError, transcribe
 PAD = 0.3  # seconds of tail so the last word isn't clipped
 
 
-def cut(src, out, start, end):
-    """Plain cut of a local file (no crop)."""
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start:.2f}", "-to", f"{end:.2f}", "-i", src,
+def cut(src, out, start=None, end=None, caption=None):
+    """Re-encode without cropping: a range of src (or all of it), with the caption drawn on if given."""
+    seek = ["-ss", f"{start:.2f}", "-to", f"{end:.2f}"] if start is not None else []
+    vf = ["-vf", caption_filter(caption, out, *probe(src)[:2])] if caption else []
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *seek, "-i", src, *vf,
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac",
                     "-movflags", "+faststart", out], check=True)
 
@@ -137,11 +139,13 @@ def main():
     names = [re.sub(r"[^\w\- ]", "", c["title"]).strip().replace(" ", "_")[:50] or "clip" for c in picks]
     outs = [os.path.join(cfg["clips_dir"], f"{stem}_{n:02d}_{name}.mp4") for n, name in enumerate(names, 1)]
 
+    texts = [None] * len(picks)  # the caption drawn onto each clip
     if campaign:  # captions first (they only need the transcript), so every clip can go out with its caption the moment it is cut
         header = f"# video: {stem} | campaign: {campaign['name']}"
         try:
             caps = suggest([{"text": c["text"]} for c in picks], campaign, cfg["providers"], cfg["clip"],
                            os.path.join(cfg["work_dir"], f"{stem}.captions.json"))
+            texts = [r["captions"][0] if r["captions"] else None for r in caps]
             report = format_captions([(os.path.basename(o), r) for o, r in zip(outs, caps)], header)
         except RuntimeError as e:
             report = f"{header}\n\ncaptions failed (clips are fine; re-run to retry): {e}\n"
@@ -159,11 +163,13 @@ def main():
             if err:
                 raise RuntimeError(err)
             if local and vertical:
-                note = describe(crop_clip(args.url, out, mode, c["start"], c["end"] + PAD))
+                note = describe(crop_clip(args.url, out, mode, c["start"], c["end"] + PAD, caption=texts[i]))
             elif local:
-                cut(args.url, out, c["start"], c["end"] + PAD)
+                cut(args.url, out, c["start"], c["end"] + PAD, texts[i])
             elif vertical:
-                note = describe(crop_clip(piece, out, mode))
+                note = describe(crop_clip(piece, out, mode, caption=texts[i]))
+            elif texts[i]:
+                cut(piece, out, caption=texts[i])
             else:
                 shutil.copy2(piece, out)  # already cut and keyframe-accurate
         except (RuntimeError, subprocess.CalledProcessError) as e:
